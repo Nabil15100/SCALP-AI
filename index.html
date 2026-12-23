@@ -7,7 +7,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="AI Trade Pilot XAU">
     <meta name="theme-color" content="#090d16">
-    <title>AI Trade Pilot v2.8 — Structure &amp; ML Analyst (XAU/USD)</title>
+    <title>AI Trade Pilot v2.9 — Structure &amp; ML Analyst (XAU/USD)</title>
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -58,7 +58,7 @@
                     <i class="fa-solid fa-coins text-slate-950 text-lg"></i>
                 </div>
                 <div>
-                    <h1 class="text-base font-extrabold tracking-tight text-white leading-tight">AI Trade Pilot <span class="text-amber-400 text-[10px] font-mono align-middle">v2.8</span></h1>
+                    <h1 class="text-base font-extrabold tracking-tight text-white leading-tight">AI Trade Pilot <span class="text-amber-400 text-[10px] font-mono align-middle">v2.9</span></h1>
                     <p class="text-[11px] text-slate-400 font-medium">XAU/USD • Gold Live • Structure + ML Analyst</p>
                 </div>
             </div>
@@ -353,6 +353,18 @@
                 </div>
             </section>
 
+            <!-- Telegram -->
+            <section class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2">
+                <h3 class="text-xs font-bold text-white">Alert Telegram (London Breakout)</h3>
+                <input id="tgToken" type="password" autocomplete="off" placeholder="Bot token dari @BotFather" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white">
+                <input id="tgChat" type="text" inputmode="numeric" autocomplete="off" placeholder="Chat ID" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-white">
+                <div class="grid grid-cols-2 gap-2">
+                    <button id="btnTgFind" type="button" class="py-2 rounded-xl bg-slate-800 text-sky-300 text-xs font-bold">Cari Chat ID</button>
+                    <button id="btnTgTest" type="button" class="py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold">Simpan &amp; Uji</button>
+                </div>
+                <p class="text-[10px] text-slate-500">Alert hanya dihantar bila app terbuka, skrin hidup dan Sentinel ON.</p>
+            </section>
+
             <!-- API & Cache TTL Drawer -->
             <section class="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
                 <button id="toggleApiDrawer" type="button" class="w-full flex items-center justify-between px-3.5 py-3 text-left hover:bg-slate-800/40 transition">
@@ -503,7 +515,7 @@
 
         <footer class="mt-auto pt-2 pb-1 text-center">
             <p class="text-[10px] text-slate-500">
-                AI Trade Pilot v2.8 (XAU/USD) • Analisis berasaskan struktur &amp; ML ringan, bukan nasihat kewangan. Urus risiko &amp; leverage sendiri.
+                AI Trade Pilot v2.9 (XAU/USD) • Analisis berasaskan struktur &amp; ML ringan, bukan nasihat kewangan. Urus risiko &amp; leverage sendiri.
             </p>
         </footer>
     </div>
@@ -1546,7 +1558,7 @@
                 if (hasKey) {
                     // 1. Utama: Twelve Data XAU/USD. Hemat kuota: M15 setiap ~4 min, H1/H4 sekali sejam.
                     const hourNow = Math.floor(now / 3600e3);
-                    const m15Fresh = usable('m15') && (now - cache.m15.savedAt) < CACHE_TTL.m15;
+                    const m15Fresh = usable('m15') && (now - cache.m15.savedAt) < CACHE_TTL.m15 && Math.floor(cache.m15.savedAt / TF_MS.m15) === Math.floor(now / TF_MS.m15);
                     const h1Fresh = usable('h1') && usable('h4') && Math.floor(cache.h1.savedAt / 3600e3) === hourNow;
 
                     if (!forceLive && isGoldMarketClosed(now) && allUsable) return fromCache('CACHED', 'Pasaran tutup (cache)');
@@ -2335,6 +2347,40 @@
                     `${x.day} ${x.dir === 1 ? 'BUY ' : 'SELL'} ${formatPrice(x.entry)}  ${typeof x.R === 'number' ? x.R.toFixed(2) + 'R' : (x.note || 'terbuka')}${x.h4 ? '  [H4 searah]' : ''}`).join('\n');
             }
 
+            const TG_TOKEN = 'atp_tg_token', TG_CHAT = 'atp_tg_chat', TG_SENT = 'atp_tg_sent_day';
+            let tgSending = false;
+
+            async function tgCall(method, params = {}) {
+                const token = safeGet(TG_TOKEN, '');
+                if (!token) throw new Error('Masukkan bot token dahulu');
+                const res = await fetchWithTimeout(`https://api.telegram.org/bot${token}/${method}?${new URLSearchParams(params)}`, {}, 10000);
+                const json = await res.json();
+                if (!json.ok) throw new Error(json.description || 'Ralat Telegram');
+                return json.result;
+            }
+
+            // Sekali sehari; ditanda "sudah hantar" hanya jika berjaya, supaya scan seterusnya cuba lagi
+            async function sendLondonAlert(day, text) {
+                if (tgSending || !safeGet(TG_TOKEN, '') || !safeGet(TG_CHAT, '') || safeGet(TG_SENT, '') === day) return;
+                tgSending = true;
+                try {
+                    await tgCall('sendMessage', { chat_id: safeGet(TG_CHAT, ''), text });
+                    safeSet(TG_SENT, day);
+                    showToast('Alert Telegram dihantar', 'success');
+                } catch (err) { showToast(`Telegram gagal: ${err.message}`, 'error'); }
+                finally { tgSending = false; }
+            }
+
+            // Kekalkan skrin hidup semasa Sentinel ON (jika browser menyokong)
+            let wakeLock = null;
+            async function keepAwake() {
+                try {
+                    if (state.sentinelActive && document.visibilityState === 'visible' && navigator.wakeLock) {
+                        if (!wakeLock || wakeLock.released) wakeLock = await navigator.wakeLock.request('screen');
+                    } else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+                } catch { /* tidak disokong */ }
+            }
+
             function renderLondon() {
                 const st = $('lbStatus'), det = $('lbDetail');
                 if (!st || !det || !state.data?.m15?.length) return;
@@ -2356,6 +2402,7 @@
                 st.textContent = fresh ? `${side} SEKARANG` : `${side} sudah berlaku, jangan kejar`;
                 const { lot } = computeXauLot(1, lb.range);
                 det.textContent = `${h4ok ? 'H4 searah' : 'H4 tidak searah'} (maklumat sahaja)\n${levels}\nEntry: ${formatPrice(e)}\nSL: ${formatPrice(e - lb.dir * lb.range)}\nTP: ${formatPrice(e + lb.dir * lb.range * LB_RR)}\nLot: ${lot.toFixed(2)}${lot === 0 ? ' (risiko terlalu kecil, jangan paksa)' : ''}`;
+                if (fresh && state.lastSource === 'LIVE') sendLondonAlert(today, `LONDON BREAKOUT ${side} XAUUSD\n${det.textContent}\nTutup selewatnya 4 pagi. Semak harga di MT5 sebelum masuk.`);
             }
 
             function backtestLondon(m15, spread) {
@@ -2558,7 +2605,8 @@
             }
 
             function scheduleNextSentinelScan() {
-                state.nextScanAt = Date.now() + SENTINEL_INTERVAL_MS;
+                const afterClose = Math.floor(Date.now() / TF_MS.m15 + 1) * TF_MS.m15 + 60e3;
+                state.nextScanAt = Math.min(Date.now() + SENTINEL_INTERVAL_MS, afterClose);
                 safeSet(STORAGE_KEYS.nextScanAt, String(state.nextScanAt));
             }
             function stopSentinelTicker() { if (sentinelTickTimer) { clearInterval(sentinelTickTimer); sentinelTickTimer = null; } }
@@ -2699,6 +2747,7 @@
                     if (state.sentinelActive) { scheduleNextSentinelScan(); startSentinelTicker(); showToast('Sentinel 5m aktif', 'success'); }
                     else { stopSentinelTicker(); safeRemove(STORAGE_KEYS.nextScanAt); state.nextScanAt = 0; showToast('Sentinel dimatikan', 'info'); }
                     updateSentinelUi();
+                    keepAwake();
                 });
 
                 const toggle = (id, prop, key) => $(id)?.addEventListener('click', () => {
@@ -2754,6 +2803,26 @@
                     e.target.value = '';
                 });
                 renderLondonJournal();
+                if ($('tgToken')) $('tgToken').value = safeGet(TG_TOKEN, '');
+                if ($('tgChat')) $('tgChat').value = safeGet(TG_CHAT, '');
+                const tgSave = () => { safeSet(TG_TOKEN, $('tgToken').value.trim()); safeSet(TG_CHAT, $('tgChat').value.trim()); };
+                $('btnTgFind')?.addEventListener('click', async () => {
+                    tgSave();
+                    try {
+                        const chat = (await tgCall('getUpdates')).map(u => u.message?.chat).filter(c => c?.type === 'private').pop();
+                        if (!chat) throw new Error('Tiada mesej. Hantar "hi" kepada bot awak, kemudian cuba lagi.');
+                        $('tgChat').value = String(chat.id); tgSave();
+                        showToast('Chat ID dijumpai', 'success');
+                    } catch (err) { showToast(err.message, 'error'); }
+                });
+                $('btnTgTest')?.addEventListener('click', async () => {
+                    tgSave();
+                    try {
+                        await tgCall('sendMessage', { chat_id: $('tgChat').value.trim(), text: 'Ujian AI Trade Pilot: alert berfungsi.' });
+                        showToast('Mesej ujian dihantar', 'success');
+                    } catch (err) { showToast(err.message, 'error'); }
+                });
+                keepAwake();
                 $('btnExportLondon')?.addEventListener('click', () => {
                     const url = URL.createObjectURL(new Blob([JSON.stringify(lbLoad(), null, 2)], { type: 'application/json' }));
                     const a = document.createElement('a');
@@ -2803,6 +2872,7 @@
                     if (document.visibilityState === 'visible') {
                         if (state.cooldownUntil > Date.now()) startCooldownTicker();
                         startLiveTickSync();
+                        keepAwake();
                         if (state.sentinelActive) {
                             if (state.nextScanAt && Date.now() >= state.nextScanAt) { scheduleNextSentinelScan(); runAutoScan('Sentinel (Catch-up)', true); }
                             startSentinelTicker();
